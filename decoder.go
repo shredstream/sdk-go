@@ -33,6 +33,7 @@ type MessageAddressTableLookup struct {
 
 type VersionedMessage struct {
 	IsV0                bool
+	IsV1                bool
 	Header              MessageHeader
 	AccountKeys         []Pubkey
 	RecentBlockhash     Hash
@@ -207,6 +208,9 @@ func decodeEntry(b []byte) (int, []VersionedTransaction, bool, error) {
 }
 
 func decodeTransaction(b []byte) (int, VersionedTransaction, bool, error) {
+	if len(b) > 0 && b[0] == 0x81 {
+		return decodeTransactionV1(b)
+	}
 	pos := 0
 	sigCount, n := decodeCompactU16(b, pos)
 	if n < 0 {
@@ -232,6 +236,90 @@ func decodeTransaction(b []byte) (int, VersionedTransaction, bool, error) {
 		return 0, VersionedTransaction{}, false, nil
 	}
 	pos += consumed
+	return pos, VersionedTransaction{Signatures: sigs, Message: msg}, true, nil
+}
+
+func decodeTransactionV1(b []byte) (int, VersionedTransaction, bool, error) {
+	if len(b) < 42 {
+		return 0, VersionedTransaction{}, false, nil
+	}
+	sigCount := int(b[1])
+	mask := binary.LittleEndian.Uint32(b[4:8])
+	ixCount := int(b[40])
+	acctCount := int(b[41])
+	if sigCount == 0 || sigCount > 64 || ixCount > 64 || acctCount > 64 || sigCount > acctCount {
+		return 0, VersionedTransaction{}, false, &DecodeError{Msg: "invalid v1 header"}
+	}
+	if mask&^0x1f != 0 || (mask&0b11 != 0 && mask&0b11 != 0b11) {
+		return 0, VersionedTransaction{}, false, &DecodeError{Msg: "invalid v1 config mask"}
+	}
+	header := MessageHeader{
+		NumRequiredSignatures:       b[1],
+		NumReadonlySignedAccounts:   b[2],
+		NumReadonlyUnsignedAccounts: b[3],
+	}
+	var blockhash Hash
+	copy(blockhash[:], b[8:40])
+	pos := 42
+	if pos+acctCount*32 > len(b) {
+		return 0, VersionedTransaction{}, false, nil
+	}
+	accountKeys := make([]Pubkey, acctCount)
+	for i := 0; i < acctCount; i++ {
+		copy(accountKeys[i][:], b[pos:pos+32])
+		pos += 32
+	}
+	cfg := 0
+	if mask&0b11 == 0b11 {
+		cfg += 8
+	}
+	cfg += 4 * int((mask>>2)&1)
+	cfg += 4 * int((mask>>3)&1)
+	cfg += 4 * int((mask>>4)&1)
+	pos += cfg
+	hdrEnd := pos + 4*ixCount
+	if hdrEnd > 4096 {
+		return 0, VersionedTransaction{}, false, &DecodeError{Msg: "v1 transaction too large"}
+	}
+	if hdrEnd > len(b) {
+		return 0, VersionedTransaction{}, false, nil
+	}
+	headers := b[pos:hdrEnd]
+	pos = hdrEnd
+	instructions := make([]CompiledInstruction, 0, ixCount)
+	for i := 0; i < ixCount; i++ {
+		h := headers[4*i : 4*i+4]
+		acctLen := int(h[1])
+		dataLen := int(binary.LittleEndian.Uint16(h[2:4]))
+		if pos+acctLen+dataLen > len(b) {
+			return 0, VersionedTransaction{}, false, nil
+		}
+		ix := CompiledInstruction{
+			ProgramIDIndex: h[0],
+			Accounts:       append([]byte(nil), b[pos:pos+acctLen]...),
+			Data:           append([]byte(nil), b[pos+acctLen:pos+acctLen+dataLen]...),
+		}
+		pos += acctLen + dataLen
+		instructions = append(instructions, ix)
+	}
+	if pos+sigCount*64 > 4096 {
+		return 0, VersionedTransaction{}, false, &DecodeError{Msg: "v1 transaction too large"}
+	}
+	if pos+sigCount*64 > len(b) {
+		return 0, VersionedTransaction{}, false, nil
+	}
+	sigs := make([]Signature, sigCount)
+	for i := 0; i < sigCount; i++ {
+		copy(sigs[i][:], b[pos:pos+64])
+		pos += 64
+	}
+	msg := VersionedMessage{
+		IsV1:            true,
+		Header:          header,
+		AccountKeys:     accountKeys,
+		RecentBlockhash: blockhash,
+		Instructions:    instructions,
+	}
 	return pos, VersionedTransaction{Signatures: sigs, Message: msg}, true, nil
 }
 

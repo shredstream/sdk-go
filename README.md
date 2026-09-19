@@ -88,6 +88,8 @@ go run main.go
 - `listener.Transactions(ctx) *TransactionIter` — Blocking iterator yielding `(slot, []VersionedTransaction)`
 - `listener.Shreds(ctx) *ShredIter` — Iterator of raw shred headers (no decode)
 - `listener.HandlePacket(raw []byte) (uint64, []VersionedTransaction, bool)` — Inject an externally-received UDP datagram
+
+Version 1 transactions set `Message.IsV1`; `IsV0` and `IsV1` are both false for a legacy message.
 - `listener.LocalAddr() (net.Addr, error)` — Bound socket address
 - `listener.SetReadDeadline(t time.Time) error` — Forward to underlying socket
 - `listener.Close() error` — Release the socket and pool
